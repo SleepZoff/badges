@@ -85,6 +85,10 @@ export interface SourceEvidence {
   note: string;
 }
 
+export interface CampaignLiveChannel extends DropsAlertsLiveChannel {
+  isLiveAccordingToHelix: boolean;
+}
+
 export interface CampaignCandidate {
   key: string;
   setId: string;
@@ -102,7 +106,7 @@ export interface CampaignCandidate {
   category: string | null;
   channelLogins: string[];
   channelCount: number | null;
-  liveChannels: DropsAlertsLiveChannel[];
+  liveChannels: CampaignLiveChannel[];
   confidence: "candidate" | "unknown";
   reasons: string[];
   evidence: SourceEvidence[];
