@@ -43,7 +43,7 @@ async function main(): Promise<void> {
 
   const active = snapshot.campaigns.filter((candidate) => candidate.status === "active");
   console.log(
-    `Saved ${snapshot.campaigns.length} campaign candidates (${active.length} currently within listed dates).`,
+    `Saved ${snapshot.campaigns.length} campaign candidate records (${snapshot.campaignGroups.length} distinct campaigns with an ID; ${active.length} records currently within listed dates).`,
   );
   console.log(`Data freshness: ${snapshot.dataFreshness}.`);
   console.log(

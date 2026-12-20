@@ -65,6 +65,8 @@ Each run atomically writes `data/latest-snapshot.json` with:
 - overall `dataFreshness` (`current`, `partial`, `stale` or `unavailable`) and per-source `status`, `observedAt`, `refreshedAt` and `error`;
 - current Twitch global badge definitions;
 - candidate campaign metadata matched only by exact `setId + versionId`;
+- per-badge `candidateKind` (`direct-watch`, `evolution`, `collection` or `unknown`), preserved `evolvesFrom`, `collection` and `repeat` metadata, and concrete `caveats` about ambiguities or contradictions (for example an evolution badge marked `watchTimeOnly=true`, an incomplete channel list, or a description that contradicts `requiredMinutes`);
+- `campaignGroups`, grouping badge records by non-null `campaignId` while every badge record and its individual conditions remain in `campaigns`;
 - campaign dates and requirements when present, plus channel-list completeness;
 - live-state checks for known channel logins, or `null` when Helix live data is unavailable;
 - provenance, confidence and uncertainty notes.

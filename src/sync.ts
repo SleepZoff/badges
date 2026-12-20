@@ -1,9 +1,13 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { classifyBadges, deriveCampaignStatus } from "./classify.js";
+import { classifyBadges, deriveCampaignStatus, groupCampaignsByCampaignId } from "./classify.js";
 import type {
   CampaignCandidate,
+  CampaignCollection,
+  CampaignEvolvesFrom,
   CampaignLiveChannel,
+  CampaignRepeat,
+  CandidateKind,
   DropsAlertsBadge,
   DropsAlertsBadgesResponse,
   DropsAlertsFetchResult,
@@ -77,6 +81,19 @@ function finiteNumberOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function copyOptionalMetadata<T extends object>(value: unknown): T | null {
+  return isRecord(value) ? ({ ...value } as T) : null;
+}
+
+function isCandidateKind(value: unknown): value is CandidateKind {
+  return (
+    value === "direct-watch" ||
+    value === "evolution" ||
+    value === "collection" ||
+    value === "unknown"
+  );
+}
+
 async function readJsonFile(path: string): Promise<unknown> {
   try {
     const text = await readFile(path, "utf8");
@@ -139,6 +156,9 @@ function staleCampaignFromPrevious(
   const reasons = Array.isArray(raw.reasons)
     ? raw.reasons.filter((reason): reason is string => typeof reason === "string")
     : [];
+  const rawCaveats = Array.isArray(raw.caveats)
+    ? raw.caveats.filter((caveat): caveat is string => typeof caveat === "string")
+    : [];
   const evidence = Array.isArray(raw.evidence)
     ? raw.evidence.filter(isRecord) as unknown as SourceEvidence[]
     : [];
@@ -146,6 +166,10 @@ function staleCampaignFromPrevious(
   const staleNote =
     `Stale data: Drops Alerts was unavailable; this campaign was copied from the previous snapshot` +
     `${previousGeneratedAt ? ` generated at ${previousGeneratedAt}` : ""}. Live status was reset to unknown.`;
+  const candidateKind: CandidateKind = isCandidateKind(raw.candidateKind) ? raw.candidateKind : "unknown";
+  const missingKindCaveat = isCandidateKind(raw.candidateKind)
+    ? []
+    : ["Candidate classification metadata was missing in the previous snapshot; candidateKind defaulted to unknown."];
 
   return {
     key: cleanString(raw.key) ?? `${setId}:${versionId}`,
@@ -168,6 +192,11 @@ function staleCampaignFromPrevious(
     channelCount: finiteNumberOrNull(raw.channelCount),
     channelListComplete: typeof raw.channelListComplete === "boolean" ? raw.channelListComplete : null,
     liveChannels,
+    candidateKind,
+    evolvesFrom: copyOptionalMetadata<CampaignEvolvesFrom>(raw.evolvesFrom),
+    collection: copyOptionalMetadata<CampaignCollection>(raw.collection),
+    repeat: copyOptionalMetadata<CampaignRepeat>(raw.repeat),
+    caveats: [...new Set([...rawCaveats, ...missingKindCaveat, staleNote])],
     confidence: raw.confidence === "candidate" ? "candidate" : "unknown",
     reasons: [...new Set([...reasons, staleNote])],
     evidence,
@@ -368,6 +397,8 @@ export async function runSync(
     limitations.push("Drops Alerts answered 304 Not Modified; the cached source payload was reused.");
   }
 
+  const campaignGroups = groupCampaignsByCampaignId(campaigns);
+
   const snapshot: TrackerSnapshot = {
     schemaVersion: 1,
     generatedAt,
@@ -381,6 +412,7 @@ export async function runSync(
     },
     twitchGlobalBadgeSets: sets ?? [],
     campaigns,
+    campaignGroups,
     liveStreams: streams ?? [],
     limitations,
   };

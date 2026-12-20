@@ -106,6 +106,12 @@ export interface CampaignLiveChannel extends DropsAlertsLiveChannel {
   isLiveAccordingToHelix: boolean | null;
 }
 
+export type CampaignEvolvesFrom = NonNullable<DropsAlertsRequirement["evolvesFrom"]>;
+export type CampaignCollection = NonNullable<DropsAlertsRequirement["collection"]>;
+export type CampaignRepeat = NonNullable<DropsAlertsRequirement["repeat"]>;
+
+export type CandidateKind = "direct-watch" | "evolution" | "collection" | "unknown";
+
 export interface CampaignCandidate {
   key: string;
   setId: string;
@@ -125,9 +131,21 @@ export interface CampaignCandidate {
   channelCount: number | null;
   channelListComplete: boolean | null;
   liveChannels: CampaignLiveChannel[];
+  candidateKind: CandidateKind;
+  evolvesFrom: CampaignEvolvesFrom | null;
+  collection: CampaignCollection | null;
+  repeat: CampaignRepeat | null;
+  caveats: string[];
   confidence: "candidate" | "unknown";
   reasons: string[];
   evidence: SourceEvidence[];
+}
+
+export interface CampaignGroup {
+  campaignId: string;
+  campaignName: string | null;
+  badgeKeys: string[];
+  badgeCount: number;
 }
 
 export type CampaignStatus = CampaignCandidate["status"];
@@ -152,6 +170,7 @@ export interface TrackerSnapshot {
   };
   twitchGlobalBadgeSets: TwitchBadgeSet[];
   campaigns: CampaignCandidate[];
+  campaignGroups: CampaignGroup[];
   liveStreams: TwitchStream[];
   limitations: string[];
 }

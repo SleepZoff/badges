@@ -1,7 +1,12 @@
 import type {
   CampaignCandidate,
+  CampaignCollection,
+  CampaignEvolvesFrom,
+  CampaignGroup,
   CampaignLiveChannel,
+  CampaignRepeat,
   CampaignStatus,
+  CandidateKind,
   DropsAlertsBadge,
   DropsAlertsRequirement,
   TwitchBadgeSet,
@@ -11,6 +16,63 @@ import type {
 
 const DROPS_SOURCE = "Drops Alerts /api/twitch/badges";
 const HELIX_SOURCE = "Twitch Helix Get Global Chat Badges";
+
+const WATCH_DESCRIPTION_PATTERN = /\b(?:watch(?:es|ed|ing)?|tun(?:e|ed|es|ing)\s+in)\b/i;
+const EVOLUTION_DESCRIPTION_PATTERN = /\bevolv(?:e|es|ed|ing|ution)\b/i;
+const COLLECTION_DESCRIPTION_PATTERN =
+  /\b(?:collection|reward chain|badge chain|complete all|all (?:the )?(?:emotes|badges|rewards))\b/i;
+const DAY_WATCH_PATTERN =
+  /\bwatch(?:es|ed|ing)?\s+(?:for\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+days?\b/i;
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+};
+
+function optionalMetadata<T extends object>(value: unknown): T | null {
+  return isRecord(value) ? ({ ...value } as T) : null;
+}
+
+function parseDayCount(value: string): number | null {
+  const normalized = value.trim().toLowerCase();
+  if (/^\d+$/.test(normalized)) {
+    const parsed = Number(normalized);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return NUMBER_WORDS[normalized] ?? null;
+}
+
+function findDayWatchConflict(
+  description: string,
+  requiredMinutes: number | null,
+): { days: number; requiredMinutes: number } | null {
+  if (requiredMinutes === null) return null;
+  const match = DAY_WATCH_PATTERN.exec(description);
+  if (!match?.[1]) return null;
+  const days = parseDayCount(match[1]);
+  if (days === null) return null;
+  const impliedMinutes = days * 24 * 60;
+  if (requiredMinutes === impliedMinutes) return null;
+  return { days, requiredMinutes };
+}
+
+function describeRepeat(repeat: CampaignRepeat): string {
+  const parts: string[] = [];
+  if (repeat.everyHours !== undefined && repeat.everyHours !== null) {
+    parts.push(`everyHours=${String(repeat.everyHours)}`);
+  }
+  if (repeat.times !== undefined && repeat.times !== null) {
+    parts.push(`times=${String(repeat.times)}`);
+  }
+  return parts.length > 0 ? parts.join(", ") : "no interval details supplied";
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -252,6 +314,18 @@ export function classifyBadges(
     const requiredSubs = finiteNumber(requirement?.requiredSubs);
     const watchTimeOnly =
       typeof requirement?.watchTimeOnly === "boolean" ? requirement.watchTimeOnly : null;
+    const evolvesFrom = optionalMetadata<CampaignEvolvesFrom>(requirement?.evolvesFrom);
+    const collection = optionalMetadata<CampaignCollection>(requirement?.collection);
+    const repeat = optionalMetadata<CampaignRepeat>(requirement?.repeat);
+
+    const helixTitle = cleanString(matchedVersion?.title);
+    const badgeTitle = helixTitle ?? cleanString(badge.title) ?? key;
+    const badgeDescription =
+      typeof matchedVersion?.description === "string"
+        ? matchedVersion.description
+        : typeof badge.description === "string"
+          ? badge.description
+          : "";
 
     const startMs = parseDateMs(startAt);
     const endMs = parseDateMs(endAt);
@@ -279,7 +353,7 @@ export function classifyBadges(
       if (!campaignId) {
         reasons.push("Campaign ID is missing.");
       }
-      if (requirement.collection?.completeAll === true) {
+      if (collection?.completeAll === true) {
         reasons.push(
           "The badge belongs to a collection that requires completing all rewards, which may include paid or subscription conditions.",
         );
@@ -322,21 +396,159 @@ export function classifyBadges(
       requiredSubs === 0 &&
       datesValid &&
       campaignId !== null &&
-      requirement.collection?.completeAll !== true;
+      collection?.completeAll !== true;
+
+    const descriptionSaysWatch = WATCH_DESCRIPTION_PATTERN.test(badgeDescription);
+    const descriptionSaysEvolution = EVOLUTION_DESCRIPTION_PATTERN.test(badgeDescription);
+    const descriptionSaysCollection = COLLECTION_DESCRIPTION_PATTERN.test(badgeDescription);
+    const hasEvolutionSignal = evolvesFrom !== null || descriptionSaysEvolution;
+    const hasCollectionSignal = collection !== null || repeat !== null || descriptionSaysCollection;
+    const watchMetadataConfirms =
+      requirement !== null &&
+      requirement.source === "DROPS" &&
+      watchTimeOnly === true &&
+      requiredMinutes !== null &&
+      requiredMinutes > 0 &&
+      requiredSubs === 0;
+    const dayWatchConflict = findDayWatchConflict(badgeDescription, requiredMinutes);
+
+    let candidateKind: CandidateKind;
+    if (hasEvolutionSignal) {
+      candidateKind = "evolution";
+    } else if (hasCollectionSignal) {
+      candidateKind = "collection";
+    } else if (watchMetadataConfirms && descriptionSaysWatch && dayWatchConflict === null) {
+      candidateKind = "direct-watch";
+    } else {
+      candidateKind = "unknown";
+    }
+
+    const caveats: string[] = [];
+    const addCaveat = (message: string): void => {
+      if (!caveats.includes(message)) caveats.push(message);
+    };
+
+    if (!helixAvailable) {
+      addCaveat(
+        "Twitch Helix global badge definitions were unavailable; the badge description and badge mapping could not be verified.",
+      );
+    } else if (!matchedVersion) {
+      addCaveat(
+        "Badge version was not found in current Twitch Helix global badge definitions; the badge description and mechanism are based only on third-party data.",
+      );
+    }
+
+    if (!requirement) {
+      addCaveat(
+        "Requirement metadata is missing, so the badge-earning mechanism, campaign status and conditions are unknown.",
+      );
+    } else {
+      if (requirement.source !== "DROPS") {
+        addCaveat(
+          "The requirement source is not confirmed as a Drops campaign; the badge-earning mechanism may be something else.",
+        );
+      }
+      if (!datesComplete) {
+        addCaveat("Campaign dates are incomplete.");
+      } else if (startMs === null || endMs === null) {
+        addCaveat("Campaign dates are invalid.");
+      } else if (endMs < startMs) {
+        addCaveat("Campaign end date is before its start date.");
+      }
+      if (!campaignId) {
+        addCaveat("Campaign ID is missing, so this badge cannot be grouped under a campaign.");
+      }
+    }
+
+    if (channelAssessment.complete !== true && channelAssessment.note) {
+      addCaveat(channelAssessment.note);
+    }
+
+    if (candidateKind === "evolution") {
+      if (evolvesFrom !== null && !descriptionSaysEvolution) {
+        addCaveat("Metadata includes evolvesFrom, but the badge description does not mention evolution.");
+      }
+      if (evolvesFrom === null && descriptionSaysEvolution) {
+        addCaveat("The badge description indicates evolution, but evolvesFrom metadata is missing.");
+      }
+      if (watchTimeOnly === true || descriptionSaysWatch) {
+        addCaveat(
+          "Although watch time is mentioned or watchTimeOnly=true, the badge is obtained by evolving another badge and is not a direct-watch badge.",
+        );
+      }
+    }
+
+    if (candidateKind === "collection") {
+      if (collection?.completeAll === true) {
+        addCaveat(
+          "The badge belongs to a collection that requires completing all rewards (completeAll=true), which may include paid or subscription conditions.",
+        );
+      } else if (collection !== null) {
+        const chestSize = collection.chestSize;
+        addCaveat(
+          chestSize !== undefined && chestSize !== null
+            ? `The badge is part of a collection (chestSize=${String(chestSize)}); obtaining it may depend on collection rules beyond this badge's own condition.`
+            : "The badge is marked as part of a collection; obtaining it may depend on collection rules beyond this badge's own condition.",
+        );
+      } else if (descriptionSaysCollection) {
+        addCaveat(
+          "The badge description mentions a collection or reward chain, but collection metadata is missing.",
+        );
+      }
+      if (repeat !== null) {
+        addCaveat(
+          `The badge has repeatable reward-chain metadata (${describeRepeat(repeat)}); it is part of a collection or reward chain rather than a standalone direct-watch reward.`,
+        );
+      }
+      if (watchTimeOnly === true) {
+        addCaveat(
+          "Although metadata reports watchTimeOnly=true, collection or repeat-chain metadata shows this badge is not a standalone direct-watch reward.",
+        );
+      }
+    }
+
+    if (dayWatchConflict !== null) {
+      const dayLabel = dayWatchConflict.days === 1 ? "day" : "days";
+      addCaveat(
+        `The badge description says watching ${dayWatchConflict.days} ${dayLabel}, but requirement metadata lists requiredMinutes=${dayWatchConflict.requiredMinutes}; the watch-time condition is contradictory and not unambiguous.`,
+      );
+    }
+
+    if (
+      candidateKind === "unknown" &&
+      requirement !== null &&
+      requirement.source === "DROPS" &&
+      descriptionSaysWatch
+    ) {
+      if (watchTimeOnly !== true) {
+        addCaveat("The badge description mentions watching, but watchTimeOnly is not confirmed as true.");
+      }
+      if (requiredMinutes === null || requiredMinutes <= 0) {
+        addCaveat(
+          "The badge description mentions watching, but a positive requiredMinutes value is not confirmed.",
+        );
+      }
+      if (requiredSubs !== 0) {
+        addCaveat("The badge description mentions watching, but requiredSubs is not confirmed as 0.");
+      }
+    }
+
+    if (watchTimeOnly === true && !descriptionSaysWatch && candidateKind !== "evolution") {
+      addCaveat(
+        "Metadata reports watchTimeOnly=true, but the badge description does not confirm a direct watching mechanism.",
+      );
+    }
+
+    if (candidateKind === "unknown" && requirement !== null) {
+      addCaveat(
+        "The badge-earning mechanism could not be determined as direct-watch, evolution or collection from the available description and metadata.",
+      );
+    }
 
     const candidateReasons = [
       "Candidate only: third-party campaign metadata is not an official Twitch eligibility or progress signal.",
     ];
     if (channelAssessment.note) candidateReasons.push(channelAssessment.note);
-
-    const helixTitle = cleanString(matchedVersion?.title);
-    const badgeTitle = helixTitle ?? cleanString(badge.title) ?? key;
-    const badgeDescription =
-      typeof matchedVersion?.description === "string"
-        ? matchedVersion.description
-        : typeof badge.description === "string"
-          ? badge.description
-          : "";
 
     return [{
       key,
@@ -357,6 +569,11 @@ export function classifyBadges(
       channelCount,
       channelListComplete: channelAssessment.complete,
       liveChannels,
+      candidateKind,
+      evolvesFrom,
+      collection,
+      repeat,
+      caveats,
       confidence: completeCandidate ? "candidate" : "unknown",
       reasons: completeCandidate ? candidateReasons : reasons,
       evidence: [
@@ -382,3 +599,33 @@ export function classifyBadges(
     }];
   });
 }
+
+/**
+ * Groups badge records by their non-null campaignId while keeping every
+ * individual badge record (and its own conditions) in the campaigns array.
+ * Records without a campaignId are deliberately left ungrouped.
+ */
+export function groupCampaignsByCampaignId(campaigns: CampaignCandidate[]): CampaignGroup[] {
+  const groups = new Map<string, CampaignGroup>();
+  for (const campaign of Array.isArray(campaigns) ? campaigns : []) {
+    if (!isRecord(campaign)) continue;
+    const campaignId = cleanString(campaign.campaignId);
+    if (!campaignId) continue;
+    const campaignName = cleanString(campaign.campaignName);
+    const key = cleanString(campaign.key);
+    let group = groups.get(campaignId);
+    if (!group) {
+      group = { campaignId, campaignName, badgeKeys: [], badgeCount: 0 };
+      groups.set(campaignId, group);
+    } else if (!group.campaignName && campaignName) {
+      group.campaignName = campaignName;
+    }
+    if (key && !group.badgeKeys.includes(key)) {
+      group.badgeKeys.push(key);
+    }
+    group.badgeCount = group.badgeKeys.length;
+  }
+  return [...groups.values()];
+}
+
+export const groupCampaigns = groupCampaignsByCampaignId;

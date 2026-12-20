@@ -39,7 +39,7 @@ const badgeSets: TwitchBadgeSet[] = [{
   versions: [{
     id: "1",
     title: "Helix title",
-    description: "Helix description",
+    description: "This badge was earned by watching ExampleChannel for 60 minutes.",
     image_url_1x: "https://example.invalid/1x.png",
     image_url_2x: "https://example.invalid/2x.png",
     image_url_4x: "https://example.invalid/4x.png",
@@ -119,8 +119,19 @@ test("writes a complete discovery-only snapshot and caches Drops Alerts metadata
   const campaign = snapshot.campaigns[0]!;
   assert.equal(campaign.badgeTitle, "Helix title");
   assert.equal(campaign.confidence, "candidate");
+  assert.equal(campaign.candidateKind, "direct-watch");
+  assert.equal(campaign.evolvesFrom, null);
+  assert.equal(campaign.collection, null);
+  assert.equal(campaign.repeat, null);
+  assert.deepEqual(campaign.caveats, []);
   assert.equal(campaign.status, "active");
   assert.equal(campaign.liveChannels[0]?.isLiveAccordingToHelix, true);
+  assert.deepEqual(snapshot.campaignGroups, [{
+    campaignId: "campaign-1",
+    campaignName: "Test campaign",
+    badgeKeys: ["event-badge:1"],
+    badgeCount: 1,
+  }]);
 
   const onDisk = await readSnapshot(dataDir);
   assert.deepEqual(onDisk, snapshot);
@@ -225,10 +236,67 @@ test("falls back to stale copied campaigns when Drops Alerts is unavailable", as
   assert.equal(snapshot.campaigns.length, 1);
   const stale = snapshot.campaigns[0]!;
   assert.equal(stale.confidence, "candidate");
+  assert.equal(stale.candidateKind, "direct-watch");
+  assert.equal(stale.evolvesFrom, null);
+  assert.equal(stale.collection, null);
+  assert.equal(stale.repeat, null);
   assert.equal(stale.status, "active");
   assert.equal(stale.liveChannels[0]?.isLiveAccordingToHelix, null);
   assert.ok(stale.reasons.some((reason) => reason.includes("Stale data")));
+  assert.ok(stale.caveats.some((caveat) => caveat.includes("Stale data")));
   assert.ok(snapshot.limitations.some((line) => line.includes("stale copies")));
+});
+
+test("stores campaignGroups for multiple badges of one campaign without merging their conditions", async (t) => {
+  const dataDir = await tempDataDir();
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  const secondDefinition = badgeSets[0]!;
+  const twoBadgeSets: TwitchBadgeSet[] = [
+    badgeSets[0]!,
+    {
+      set_id: "event-badge-2",
+      versions: [{
+        ...secondDefinition.versions[0]!,
+        id: "1",
+        title: "Second badge",
+        description: "This badge was earned by watching ExampleChannel for 90 minutes.",
+      }],
+    },
+  ];
+  const secondBadge: DropsAlertsBadge = {
+    ...sourceBadge,
+    setId: "event-badge-2",
+    versionId: "1",
+    requirement: {
+      ...sourceBadge.requirement!,
+      requiredMinutes: 90,
+      channels: ["examplechannel", "secondchannel"],
+      channelCount: 2,
+    },
+    liveChannels: [],
+  };
+
+  const snapshot = await runSync(
+    {
+      twitch: twitchReader({ getGlobalBadges: async () => twoBadgeSets }),
+      fetchDropsBadges: async () => dropsResult({ badges: [sourceBadge, secondBadge] }),
+      now: () => NOW,
+    },
+    { dataDir },
+  );
+
+  assert.equal(snapshot.campaigns.length, 2);
+  assert.equal(snapshot.campaigns[0]?.requiredMinutes, 60);
+  assert.equal(snapshot.campaigns[1]?.requiredMinutes, 90);
+  assert.deepEqual(snapshot.campaigns[0]?.channelLogins, ["examplechannel"]);
+  assert.deepEqual(snapshot.campaigns[1]?.channelLogins, ["examplechannel", "secondchannel"]);
+  assert.deepEqual(snapshot.campaignGroups, [{
+    campaignId: "campaign-1",
+    campaignName: "Test campaign",
+    badgeKeys: ["event-badge:1", "event-badge-2:1"],
+    badgeCount: 2,
+  }]);
 });
 
 test("marks campaign mapping unknown when Helix global badge definitions are unavailable", async (t) => {
