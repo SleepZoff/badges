@@ -51,9 +51,10 @@ test("does not promote a badge version absent from current Helix definitions", (
 });
 
 test("does not treat unknown subscription requirement as free", () => {
+  const { requiredSubs: _requiredSubs, ...requirementWithoutSubs } = badge.requirement!;
   const uncertain: DropsAlertsBadge = {
     ...badge,
-    requirement: { ...badge.requirement, requiredSubs: undefined },
+    requirement: requirementWithoutSubs,
   };
   const result = classifyBadges([uncertain], definitions, [], new Date("2026-12-10T00:00:00Z"));
   assert.equal(result[0]?.confidence, "unknown");
