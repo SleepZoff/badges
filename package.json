@@ -1,0 +1,17 @@
+{
+  "name": "twitch-badges-tracker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only discovery of Twitch global chat badge campaign candidates",
+  "scripts": {
+    "sync": "node --env-file-if-exists=.env --import tsx src/index.ts sync",
+    "test": "node --import tsx --test src/**/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}
