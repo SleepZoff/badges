@@ -34,6 +34,8 @@ export interface SyncDependencies {
 
 export interface SyncOptions {
   dataDir?: string;
+  /** Values that must never appear in snapshot source error messages. */
+  redactSecrets?: string[];
 }
 
 interface DropsCache {
@@ -53,6 +55,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function redactSecrets(message: string, secrets: string[] | undefined): string {
+  let sanitized = message;
+  for (const secret of secrets ?? []) {
+    if (typeof secret === "string" && secret.length > 0) {
+      sanitized = sanitized.split(secret).join("[REDACTED]");
+    }
+  }
+  return sanitized;
 }
 
 function cleanString(value: unknown): string | null {
@@ -252,7 +264,7 @@ export async function runSync(
       status: "unavailable",
       observedAt: null,
       refreshedAt: null,
-      error: errorMessage(badgesSettled.reason),
+      error: redactSecrets(errorMessage(badgesSettled.reason), options.redactSecrets),
     };
   }
 
@@ -268,7 +280,7 @@ export async function runSync(
       error: null,
     };
   } else {
-    dropsError = errorMessage(dropsSettled.reason);
+    dropsError = redactSecrets(errorMessage(dropsSettled.reason), options.redactSecrets);
     dropsState = {
       status: "unavailable",
       observedAt: null,
@@ -301,7 +313,7 @@ export async function runSync(
           status: "unavailable",
           observedAt: null,
           refreshedAt: null,
-          error: errorMessage(error),
+          error: redactSecrets(errorMessage(error), options.redactSecrets),
         };
       }
     }

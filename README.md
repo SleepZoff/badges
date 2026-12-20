@@ -7,15 +7,30 @@ This first implementation does not fulfill the final browserless watch-time goal
 ## Requirements
 
 - Windows 11
-- Node.js 22+
+- Node.js 22+ (`node --version`)
 - A Twitch developer application (Client ID and Client Secret)
 
-## Setup
+## Setup for the first real run
 
-1. Register an application in the [Twitch Developer Console](https://dev.twitch.tv/console/apps).
-2. Copy `.env.example` to `.env`.
-3. Fill in `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`.
-4. Install dependencies and run:
+1. Register an application in the [Twitch Developer Console](https://dev.twitch.tv/console/apps). The application type can be `Public` or `Confidential`; only its Client ID and Client Secret are used.
+2. Open PowerShell in the repository folder.
+3. Create your local `.env` file and fill in the values:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+Set these variables in `.env`:
+
+```dotenv
+TWITCH_CLIENT_ID=your_client_id
+TWITCH_CLIENT_SECRET=your_client_secret
+# Optional; improves the public Drops Alerts rate limit:
+DROPS_ALERTS_API_KEY=
+```
+
+4. Install dependencies, run the checks, then run the first sync:
 
 ```powershell
 npm install
@@ -24,7 +39,17 @@ npm test
 npm run sync
 ```
 
-The app uses Twitch's Client Credentials Grant for public Helix reads. It does not request user OAuth scopes or store a user access token.
+`npm run sync` loads `.env` automatically via Node's `--env-file-if-exists=.env`. Run it from the repository root so the snapshot is written to `data/latest-snapshot.json`.
+
+The app uses Twitch's Client Credentials Grant for public Helix reads. It does not request user OAuth scopes, store a user access token, or keep the app access token after the process exits.
+
+## Secrets and local files
+
+- `.env` and `.env.*` (other than `.env.example`) are gitignored. Never commit them.
+- `data/` is gitignored; it holds `latest-snapshot.json`, the optional Drops Alerts ETag cache, and nothing that should be shared as source code.
+- The Twitch app token is kept only in memory during the run.
+- Client secrets, access tokens and `DROPS_ALERTS_API_KEY` are redacted from error messages; snapshots and console output contain source data and status errors, not credentials.
+- Do not paste `.env` contents, tokens or full verbose network logs into issues or chat.
 
 ## Data sources
 
@@ -47,6 +72,15 @@ Each run atomically writes `data/latest-snapshot.json` with:
 If Drops Alerts is unavailable, the run does not crash: it reports the error and either marks campaign data `unavailable` or reuses the previous snapshot as explicitly `stale` copied data (live status reset to unknown). If only Helix badges or live streams are unavailable, the snapshot is `partial` and affected conclusions remain `unknown`.
 
 Unknown or incomplete fields remain unknown. A campaign candidate is not proof that the user's account is eligible.
+
+## Troubleshooting
+
+- **`Twitch credentials are not configured`**: create `.env` from `.env.example` and fill in `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET`.
+- **`Twitch OAuth failed: HTTP 400/401/403`**: check that both values come from the same active application in the Twitch Developer Console and have no extra quotes or spaces. Regenerate the Client Secret if needed.
+- **`Twitch OAuth failed: HTTP 429` or a Helix `rate limit reached` message**: wait for the window given in the message, then run `npm run sync` again manually. The app does not auto-retry.
+- **`Drops Alerts rate limit reached`**: anonymous access is limited (currently once per 15 minutes per route). Wait for the stated window or set the optional `DROPS_ALERTS_API_KEY`. The run still writes a snapshot with stale data if a previous snapshot exists.
+- **`dataFreshness` is `partial` or `stale`**: inspect `sources` in `data/latest-snapshot.json`; the error field explains which source failed. Re-run later to refresh.
+- **Snapshot written to an unexpected place**: run `npm run sync` from the repository root.
 
 ## Explicit non-goals
 

@@ -138,3 +138,18 @@ test("wraps network failures in a contextual error", async () => {
     (error: unknown) => error instanceof DropsAlertsError && error.message.includes("socket closed"),
   );
 });
+
+test("redacts the Drops Alerts API key from error messages", async () => {
+  await assert.rejects(
+    fetchDropsAlertsBadges({
+      apiKey: "super-secret-drops-key",
+      fetchImpl: async () => {
+        throw new Error("proxy rejected request with header super-secret-drops-key");
+      },
+    }),
+    (error: unknown) =>
+      error instanceof DropsAlertsError &&
+      error.message.includes("[REDACTED]") &&
+      !error.message.includes("super-secret-drops-key"),
+  );
+});

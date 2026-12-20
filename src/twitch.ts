@@ -72,13 +72,23 @@ export class TwitchClient {
     this.now = options.now ?? Date.now;
   }
 
+  private redact(message: string): string {
+    let sanitized = message;
+    for (const secret of [this.clientSecret, this.token]) {
+      if (typeof secret === "string" && secret.length > 0) {
+        sanitized = sanitized.split(secret).join("[REDACTED]");
+      }
+    }
+    return sanitized;
+  }
+
   private async readJson(response: Response, label: string, path: string): Promise<unknown> {
     let text: string;
     try {
       text = await response.text();
     } catch (error) {
       throw new TwitchApiError(
-        `Could not read ${label} response: ${errorMessage(error)}`,
+        `Could not read ${label} response: ${this.redact(errorMessage(error))}`,
         response.status,
         null,
         path,
@@ -117,14 +127,19 @@ export class TwitchClient {
         signal: AbortSignal.timeout(15_000),
       });
     } catch (error) {
-      throw new TwitchApiError(`Twitch OAuth request failed: ${errorMessage(error)}`);
+      throw new TwitchApiError(`Twitch OAuth request failed: ${this.redact(errorMessage(error))}`);
     }
 
     if (!response.ok) {
       const retryAfter = response.headers.get("retry-after");
-      const retry = response.status === 429 && retryAfter ? ` Retry after ${retryAfter}.` : "";
+      const retry = response.status === 429
+        ? ` Retry after ${retryAfter ?? "the window published by Twitch"}.`
+        : "";
+      const hint = response.status === 400 || response.status === 401 || response.status === 403
+        ? " Check that TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET are correct and active in the Twitch Developer Console."
+        : "";
       throw new TwitchApiError(
-        `Twitch OAuth failed: HTTP ${response.status}.${retry}`,
+        `Twitch OAuth failed: HTTP ${response.status}.${hint}${retry}`,
         response.status,
         retryAfter,
         "oauth2/token",
@@ -164,7 +179,7 @@ export class TwitchClient {
         });
       } catch (error) {
         throw new TwitchApiError(
-          `Twitch Helix ${path} request failed: ${errorMessage(error)}`,
+          `Twitch Helix ${path} request failed: ${this.redact(errorMessage(error))}`,
           null,
           null,
           path,
@@ -193,8 +208,11 @@ export class TwitchClient {
         );
       }
       if (!response.ok) {
+        const hint = response.status === 403
+          ? " Check that TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET belong to the same Twitch application."
+          : "";
         throw new TwitchApiError(
-          `Twitch Helix ${path} failed: HTTP ${response.status}.`,
+          `Twitch Helix ${path} failed: HTTP ${response.status}.${hint}`,
           response.status,
           retryAfter,
           path,

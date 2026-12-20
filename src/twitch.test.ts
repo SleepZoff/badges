@@ -179,3 +179,52 @@ test("validates both Twitch credentials and wraps network failures", async () =>
     (error: unknown) => error instanceof TwitchApiError && error.message.includes("network down"),
   );
 });
+
+test("redacts the client secret and app access token from error messages", async () => {
+  const secretClient = clientWith(async () => {
+    throw new Error("failed with client-secret in the details");
+  });
+  await assert.rejects(
+    secretClient.getGlobalBadges(),
+    (error: unknown) =>
+      error instanceof TwitchApiError &&
+      error.message.includes("[REDACTED]") &&
+      !error.message.includes("client-secret"),
+  );
+
+  const tokenClient = clientWith(async (input) => {
+    const url = String(input);
+    if (url.includes("oauth2/token")) return json(tokenBody);
+    throw new Error("request failed while using token-1");
+  });
+  await assert.rejects(
+    tokenClient.getGlobalBadges(),
+    (error: unknown) =>
+      error instanceof TwitchApiError &&
+      error.message.includes("[REDACTED]") &&
+      !error.message.includes("token-1"),
+  );
+});
+
+test("adds credential setup hints for OAuth and Helix authorization failures", async () => {
+  const badCredentials = clientWith(async () => json({ message: "invalid client" }, 400));
+  await assert.rejects(
+    badCredentials.getGlobalBadges(),
+    (error: unknown) =>
+      error instanceof TwitchApiError &&
+      error.status === 400 &&
+      error.message.includes("TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET"),
+  );
+
+  const forbidden = clientWith(async (input) => {
+    if (String(input).includes("oauth2/token")) return json(tokenBody);
+    return json({ message: "forbidden" }, 403);
+  });
+  await assert.rejects(
+    forbidden.getGlobalBadges(),
+    (error: unknown) =>
+      error instanceof TwitchApiError &&
+      error.status === 403 &&
+      error.message.includes("belong to the same Twitch application"),
+  );
+});

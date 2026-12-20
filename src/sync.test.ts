@@ -304,6 +304,27 @@ test("ignores a corrupted cache and still completes the sync", async (t) => {
   assert.equal(snapshot.campaigns.length, 1);
 });
 
+test("redacts configured secrets from source errors stored in the snapshot", async (t) => {
+  const dataDir = await tempDataDir();
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  const snapshot = await runSync(
+    {
+      twitch: twitchReader(),
+      fetchDropsBadges: async () => {
+        throw new Error("request failed with secret-token-value in details");
+      },
+      now: () => NOW,
+    },
+    { dataDir, redactSecrets: ["secret-token-value"] },
+  );
+
+  assert.equal(snapshot.sources.dropsAlerts.error, "request failed with [REDACTED] in details");
+  const raw = await readFile(join(dataDir, "latest-snapshot.json"), "utf8");
+  assert.ok(!raw.includes("secret-token-value"));
+  assert.ok(raw.includes("[REDACTED]"));
+});
+
 test("skips the live-stream query when there are no referenced channel logins", async (t) => {
   const dataDir = await tempDataDir();
   t.after(() => rm(dataDir, { recursive: true, force: true }));

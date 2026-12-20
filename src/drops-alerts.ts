@@ -53,6 +53,8 @@ export async function fetchDropsAlertsBadges(
   const apiKey = options.apiKey ?? process.env.DROPS_ALERTS_API_KEY;
   if (apiKey) headers.set("X-API-Key", apiKey);
   if (options.etag) headers.set("If-None-Match", options.etag);
+  const redact = (message: string): string =>
+    apiKey ? message.split(apiKey).join("[REDACTED]") : message;
 
   let response: Response;
   try {
@@ -61,7 +63,7 @@ export async function fetchDropsAlertsBadges(
       signal: AbortSignal.timeout(20_000),
     });
   } catch (error) {
-    throw new DropsAlertsError(`Drops Alerts request failed: ${errorMessage(error)}`);
+    throw new DropsAlertsError(`Drops Alerts request failed: ${redact(errorMessage(error))}`);
   }
 
   const retryAfter = response.headers.get("retry-after");
@@ -87,7 +89,10 @@ export async function fetchDropsAlertsBadges(
   try {
     text = await response.text();
   } catch (error) {
-    throw new DropsAlertsError(`Could not read Drops Alerts response: ${errorMessage(error)}`, response.status);
+    throw new DropsAlertsError(
+      `Could not read Drops Alerts response: ${redact(errorMessage(error))}`,
+      response.status,
+    );
   }
 
   let payload: unknown = null;
