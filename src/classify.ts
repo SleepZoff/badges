@@ -11,7 +11,7 @@ function statusFor(startAt: string | null, endAt: string | null, now: Date): Cam
   const end = Date.parse(endAt);
   if (!Number.isFinite(start) || !Number.isFinite(end)) return "unknown";
   if (now.getTime() < start) return "upcoming";
-  if (now.getTime() > end) return "ended";
+  if (now.getTime() >= end) return "ended";
   return "active";
 }
 
