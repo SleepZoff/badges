@@ -9,27 +9,98 @@ interface TokenResponse {
   token_type: string;
 }
 
-interface HelixResponse<T> {
-  data: T[];
+export interface TwitchClientOptions {
+  fetchImpl?: typeof fetch;
+  now?: () => number;
+}
+
+export class TwitchApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null = null,
+    readonly retryAfter: string | null = null,
+    readonly path: string | null = null,
+  ) {
+    super(message);
+    this.name = "TwitchApiError";
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isTwitchBadgeSet(value: unknown): value is TwitchBadgeSet {
+  return (
+    isRecord(value) &&
+    typeof value.set_id === "string" &&
+    value.set_id.trim().length > 0 &&
+    Array.isArray(value.versions)
+  );
+}
+
+function validTokenResponse(value: unknown): value is TokenResponse {
+  return (
+    isRecord(value) &&
+    typeof value.access_token === "string" &&
+    value.access_token.trim().length > 0 &&
+    typeof value.expires_in === "number" &&
+    Number.isFinite(value.expires_in) &&
+    value.expires_in > 0
+  );
 }
 
 export class TwitchClient {
   private token: string | null = null;
   private tokenExpiresAt = 0;
+  private readonly fetchImpl: typeof fetch;
+  private readonly now: () => number;
 
   constructor(
     private readonly clientId: string,
     private readonly clientSecret: string,
+    options: TwitchClientOptions = {},
   ) {
     if (!clientId || !clientSecret) {
       throw new Error("Set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env.");
     }
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.now = options.now ?? Date.now;
+  }
+
+  private async readJson(response: Response, label: string, path: string): Promise<unknown> {
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      throw new TwitchApiError(
+        `Could not read ${label} response: ${errorMessage(error)}`,
+        response.status,
+        null,
+        path,
+      );
+    }
+    if (!text.trim()) {
+      throw new TwitchApiError(`${label} returned an empty response.`, response.status, null, path);
+    }
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new TwitchApiError(`${label} returned invalid JSON.`, response.status, null, path);
+    }
   }
 
   private async getToken(): Promise<string> {
-    if (this.token && Date.now() < this.tokenExpiresAt - 60_000) {
+    if (this.token && this.now() < this.tokenExpiresAt - 60_000) {
       return this.token;
     }
+
+    this.token = null;
+    this.tokenExpiresAt = 0;
 
     const body = new URLSearchParams({
       client_id: this.clientId,
@@ -37,50 +108,125 @@ export class TwitchClient {
       grant_type: "client_credentials",
     });
 
-    const response = await fetch(TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body,
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    if (!response.ok) {
-      throw new Error(`Twitch OAuth failed: HTTP ${response.status}`);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(TOKEN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      throw new TwitchApiError(`Twitch OAuth request failed: ${errorMessage(error)}`);
     }
 
-    const token = (await response.json()) as TokenResponse;
-    this.token = token.access_token;
-    this.tokenExpiresAt = Date.now() + token.expires_in * 1000;
+    if (!response.ok) {
+      const retryAfter = response.headers.get("retry-after");
+      const retry = response.status === 429 && retryAfter ? ` Retry after ${retryAfter}.` : "";
+      throw new TwitchApiError(
+        `Twitch OAuth failed: HTTP ${response.status}.${retry}`,
+        response.status,
+        retryAfter,
+        "oauth2/token",
+      );
+    }
+
+    const payload = await this.readJson(response, "Twitch OAuth token endpoint", "oauth2/token");
+    if (!validTokenResponse(payload)) {
+      throw new TwitchApiError(
+        "Twitch OAuth response did not contain a valid access_token and expires_in.",
+        response.status,
+        null,
+        "oauth2/token",
+      );
+    }
+
+    this.token = payload.access_token;
+    this.tokenExpiresAt = this.now() + payload.expires_in * 1000;
     return this.token;
   }
 
   private async get<T>(path: string, params?: URLSearchParams): Promise<T[]> {
-    const token = await this.getToken();
     const url = new URL(`${API_BASE}/${path}`);
     if (params) url.search = params.toString();
 
-    const response = await fetch(url, {
-      headers: {
-        "Client-Id": this.clientId,
-        Authorization: `Bearer ${token}`,
-      },
-      signal: AbortSignal.timeout(15_000),
-    });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const token = await this.getToken();
 
-    if (response.status === 401) {
-      this.token = null;
-      throw new Error("Twitch rejected the app token. Run the command again to retry.");
-    }
-    if (!response.ok) {
-      throw new Error(`Twitch Helix ${path} failed: HTTP ${response.status}`);
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          headers: {
+            "Client-Id": this.clientId,
+            Authorization: `Bearer ${token}`,
+          },
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (error) {
+        throw new TwitchApiError(
+          `Twitch Helix ${path} request failed: ${errorMessage(error)}`,
+          null,
+          null,
+          path,
+        );
+      }
+
+      if (response.status === 401) {
+        this.token = null;
+        this.tokenExpiresAt = 0;
+        if (attempt === 0) continue;
+        throw new TwitchApiError(
+          "Twitch rejected the app access token after a refresh attempt.",
+          401,
+          null,
+          path,
+        );
+      }
+
+      const retryAfter = response.headers.get("retry-after");
+      if (response.status === 429) {
+        throw new TwitchApiError(
+          `Twitch Helix ${path} rate limit reached. Retry after ${retryAfter ?? "the reset window published by Twitch"}.`,
+          429,
+          retryAfter,
+          path,
+        );
+      }
+      if (!response.ok) {
+        throw new TwitchApiError(
+          `Twitch Helix ${path} failed: HTTP ${response.status}.`,
+          response.status,
+          retryAfter,
+          path,
+        );
+      }
+
+      const payload = await this.readJson(response, `Twitch Helix ${path}`, path);
+      if (!isRecord(payload) || !Array.isArray(payload.data)) {
+        throw new TwitchApiError(
+          `Twitch Helix ${path} response did not contain a data array.`,
+          response.status,
+          null,
+          path,
+        );
+      }
+      return payload.data as T[];
     }
 
-    const payload = (await response.json()) as HelixResponse<T>;
-    return payload.data;
+    throw new TwitchApiError("Twitch Helix request failed after retrying authorization.", 401, null, path);
   }
 
-  getGlobalBadges(): Promise<TwitchBadgeSet[]> {
-    return this.get<TwitchBadgeSet>("chat/badges/global");
+  async getGlobalBadges(): Promise<TwitchBadgeSet[]> {
+    const sets = await this.get<unknown>("chat/badges/global");
+    if (!sets.every(isTwitchBadgeSet)) {
+      throw new TwitchApiError(
+        "Twitch Helix chat/badges/global returned a malformed badge set.",
+        null,
+        null,
+        "chat/badges/global",
+      );
+    }
+    return sets;
   }
 
   async getLiveStreams(logins: string[]): Promise<TwitchStream[]> {

@@ -51,6 +51,10 @@ export interface DropsAlertsRequirement {
   campaignName?: string | null;
   repeat?: { everyHours?: number | null; times?: number | null } | null;
   categories?: Array<{ id?: string; name?: string }>;
+  collection?: { chestSize?: number | null; completeAll?: boolean } | null;
+  evolvesFrom?: { setId?: string; versionId?: string } | null;
+  liveChannels?: DropsAlertsLiveChannel[];
+  liveChannelsReadAt?: string | null;
 }
 
 export interface DropsAlertsBadge {
@@ -78,15 +82,28 @@ export interface DropsAlertsBadgesResponse {
   };
 }
 
+export interface DropsAlertsFetchResult extends DropsAlertsBadgesResponse {
+  etag: string | null;
+  notModified: boolean;
+}
+
+export interface DropsAlertsFetchOptions {
+  fetchImpl?: typeof fetch;
+  apiKey?: string;
+  etag?: string | null;
+  cached?: DropsAlertsBadgesResponse | null;
+  url?: string;
+}
+
 export interface SourceEvidence {
   source: string;
   observedAt: string;
-  confidence: "confirmed" | "candidate" | "unknown";
+  confidence: "confirmed" | "corroborated" | "candidate" | "unknown";
   note: string;
 }
 
 export interface CampaignLiveChannel extends DropsAlertsLiveChannel {
-  isLiveAccordingToHelix: boolean;
+  isLiveAccordingToHelix: boolean | null;
 }
 
 export interface CampaignCandidate {
@@ -106,8 +123,35 @@ export interface CampaignCandidate {
   category: string | null;
   channelLogins: string[];
   channelCount: number | null;
+  channelListComplete: boolean | null;
   liveChannels: CampaignLiveChannel[];
   confidence: "candidate" | "unknown";
   reasons: string[];
   evidence: SourceEvidence[];
+}
+
+export type CampaignStatus = CampaignCandidate["status"];
+
+export interface SyncSourceState {
+  status: "ok" | "not-modified" | "unavailable" | "skipped";
+  observedAt: string | null;
+  refreshedAt: string | null;
+  error: string | null;
+}
+
+export interface TrackerSnapshot {
+  schemaVersion: 1;
+  generatedAt: string;
+  dataFreshness: "current" | "partial" | "stale" | "unavailable";
+  staleSince: string | null;
+  sourceRefreshAt: string | null;
+  sources: {
+    twitchGlobalBadges: SyncSourceState;
+    dropsAlerts: SyncSourceState;
+    twitchStreams: SyncSourceState;
+  };
+  twitchGlobalBadgeSets: TwitchBadgeSet[];
+  campaigns: CampaignCandidate[];
+  liveStreams: TwitchStream[];
+  limitations: string[];
 }
